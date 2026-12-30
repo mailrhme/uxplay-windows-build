@@ -1,0 +1,83 @@
+name: Build UxPlay for Windows
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/**", "collect.py"]
+  workflow_dispatch:
+
+env:
+  UXPLAY: 026f9ba0a59d41002958e32f594c50d4be12c687   # 1.74 (experimental)
+  NAME: uxplay-1.74-026f9ba0
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {chip: x64, runner: windows-latest, msystem: UCRT64, prefix: mingw-w64-ucrt-x86_64, dir: ucrt64}
+          - {chip: arm64, runner: windows-11-arm, msystem: CLANGARM64, prefix: mingw-w64-clang-aarch64, dir: clangarm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v7
+        with:
+          repository: FDH2/UxPlay
+          ref: ${{ env.UXPLAY }}
+          path: src
+          persist-credentials: false
+      - id: msys
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          install: >-
+            ${{ matrix.prefix }}-cmake ${{ matrix.prefix }}-ninja
+            ${{ matrix.prefix }}-gcc ${{ matrix.prefix }}-pkg-config
+            ${{ matrix.prefix }}-openssl ${{ matrix.prefix }}-libplist
+            ${{ matrix.prefix }}-gstreamer ${{ matrix.prefix }}-gst-plugins-base
+            ${{ matrix.prefix }}-gst-plugins-good ${{ matrix.prefix }}-gst-plugins-bad
+            ${{ matrix.prefix }}-gst-libav
+      - name: Build
+        shell: msys2 {0}
+        run: |
+          cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNO_X11_DEPS=ON -DNO_MARCH_NATIVE=ON
+          cmake --build build
+          pacman -Q > packages.txt
+      - name: Collect
+        run: |
+          python -m pip install --disable-pip-version-check pefile==2024.8.26
+          python collect.py "${{ steps.msys.outputs.msys2-location }}/${{ matrix.dir }}" build/uxplay.exe "out/${env:NAME}-${{ matrix.chip }}"
+      - name: It starts without MSYS2
+        run: python collect.py --try "out/${env:NAME}-${{ matrix.chip }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.chip }}
+          path: out
+          if-no-files-found: error
+
+  release:
+    needs: windows
+    if: always() && contains(needs.*.result, 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with: {repository: FDH2/UxPlay, ref: "${{ env.UXPLAY }}", path: src, persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        with: {path: got}
+      - name: Pack and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir files
+          tar czf "files/$NAME-source.tar.gz" --exclude=.git --transform "s,^src,$NAME-source," src
+          for d in got/*/uxplay-*; do (cd "$(dirname "$d")" && zip -qr9 "$GITHUB_WORKSPACE/files/$(basename "$d").zip" "$(basename "$d")"); done
+          cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+          gh release create "build-$GITHUB_RUN_NUMBER" * --repo "$GITHUB_REPOSITORY" --title "$NAME, build $GITHUB_RUN_NUMBER" --notes "UxPlay ${UXPLAY} for Windows, unchanged. Source code: the attached archive."
