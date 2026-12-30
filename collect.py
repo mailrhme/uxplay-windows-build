@@ -2,9 +2,10 @@
 one folder, so that it runs without MSYS2.
 
     collect.py <msys2 prefix> <uxplay.exe> <folder>
-    collect.py --try <folder>
+    collect.py --try <folder> <gst-inspect-1.0.exe>
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,9 @@ PLUGINS = """app audioconvert audioparsers audioresample autodetect
 coreelements d3d11 d3d12 directsound imagefreeze jpeg level libav mediafoundation
 pango playback typefindfunctions videoconvertscale videofilter
 videoparsersbad volume wasapi wasapi2""".split()
+PARTS = """avdec_h264 avdec_aac avdec_alac h264parse decodebin playbin3
+autovideosink d3d11videosink d3d11h264dec autoaudiosink wasapi2sink
+directsoundsink audioresample volume videoconvert appsrc""".split()
 MUST = "app coreelements libav playback autodetect videoparsersbad d3d11 " \
        "audioconvert audioresample volume level videoconvertscale".split()
 
@@ -62,7 +66,7 @@ def collect(prefix, exe, to):
     print(len(seen), "DLLs,", size >> 20, "MB")
 
 
-def attempt(folder):
+def attempt(folder, inspect):
     folder = os.path.abspath(folder)
     home = tempfile.mkdtemp()
     root = os.environ["SystemRoot"]
@@ -72,6 +76,14 @@ def attempt(folder):
            "GST_PLUGIN_SYSTEM_PATH_1_0": folder + "\\lib\\gstreamer-1.0",
            "GST_PLUGIN_SCANNER": folder + "\\gst-plugin-scanner.exe",
            "GST_REGISTRY_1_0": home + "\\registry.bin"}
+    # Every part for the picture and the sound loads, with these DLLs only
+    look = shutil.copy2(inspect, home)
+    lost = [n for n in PARTS if subprocess.run(
+        [look, n], env=dict(env, PATH=folder + ";" + env["PATH"]),
+        capture_output=True, timeout=90).returncode]
+    print("parts that do not load:", lost)
+    if set(lost) - {"d3d11h264dec"}:    # a computer without a graphics card
+        sys.exit(1)
     exe = os.path.join(folder, "uxplay.exe")
     print(subprocess.run([exe, "-h"], env=env, capture_output=True, text=True,
                          timeout=60).stdout[:200])
@@ -84,11 +96,12 @@ def attempt(folder):
     except subprocess.TimeoutExpired as exc:
         said = (exc.stdout or b"").decode("utf-8", "replace")
     print(said)
-    if "rror" in said and "error=0" not in said:
+    if "Initialized server socket" not in said or \
+            re.search(r"\berror\b|\*\*\*|failed|missing", said, re.I):
         sys.exit("it said that something is wrong")
 
 
 if sys.argv[1] == "--try":
-    attempt(sys.argv[2])
+    attempt(*sys.argv[2:])
 else:
     collect(*sys.argv[1:])

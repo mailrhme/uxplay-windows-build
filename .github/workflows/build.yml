@@ -13,6 +13,10 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: build
+  cancel-in-progress: true
+
 jobs:
   windows:
     strategy:
@@ -22,6 +26,7 @@ jobs:
           - {chip: x64, runner: windows-latest, msystem: UCRT64, prefix: mingw-w64-ucrt-x86_64, dir: ucrt64}
           - {chip: arm64, runner: windows-11-arm, msystem: CLANGARM64, prefix: mingw-w64-clang-aarch64, dir: clangarm64}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
@@ -54,7 +59,7 @@ jobs:
           python -m pip install --disable-pip-version-check pefile==2024.8.26
           python collect.py "${{ steps.msys.outputs.msys2-location }}/${{ matrix.dir }}" build/uxplay.exe "out/${env:NAME}-${{ matrix.chip }}"
       - name: It starts without MSYS2
-        run: python collect.py --try "out/${env:NAME}-${{ matrix.chip }}"
+        run: python collect.py --try "out/${env:NAME}-${{ matrix.chip }}" "${{ steps.msys.outputs.msys2-location }}/${{ matrix.dir }}/bin/gst-inspect-1.0.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.chip }}
